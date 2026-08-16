@@ -208,13 +208,57 @@ r = LOL.Abilities.trigger(b, 0, 0);
 check('Qiyana from a corner still clears the whole border',
   r.destroy.length === 2 * COLS + 2 * (ROWS - 2));
 
-/* Teemo: at most 3 shrooms x 4 cells. */
+/* Teemo: shrooms must land on blocks, never on empty air. */
 b = new E.Board(); fillArea(b, 'ionia', 0); b.set(5, 5, { region: 'bandleCity', champ: 'teemo' });
 r = LOL.Abilities.trigger(b, 5, 5);
-check('Teemo destroys at most 3 shrooms worth of blocks',
+check('Teemo destroys at most ' + C.TEEMO_SHROOMS + ' shrooms worth of blocks',
   r.destroy.length <= C.TEEMO_SHROOMS * 4 + 1);
 check('Teemo never lists the same block twice',
   new Set(r.destroy).size === r.destroy.length);
+
+/* The whole point of the change: on a sparse board he must still connect. */
+let teemoWhiffs = 0, teemoOverlaps = 0;
+for (let n = 0; n < 400; n++) {
+  const bb = new E.Board();
+  for (let y = 0; y < bb.rows; y++) {
+    for (let x = 0; x < bb.cols; x++) {
+      if (Math.random() < 0.08) bb.set(x, y, cell('ionia'));
+    }
+  }
+  bb.set(0, 0, { region: 'bandleCity', champ: 'teemo' });
+  const out = LOL.Abilities.trigger(bb, 0, 0);
+  const own = bb.idx(0, 0);
+  if (out.destroy.filter(function (i) { return i !== own; }).length === 0) teemoWhiffs++;
+  /* Two 2x2 shrooms cover 8 distinct cells when they do not overlap. */
+  const shroomCells = out.footprint.filter(function (i) { return i !== own; }).length;
+  if (shroomCells < C.TEEMO_SHROOMS * 4) teemoOverlaps++;
+}
+check('Teemo never lands on empty board across 400 casts (whiffs ' + teemoWhiffs + ')',
+  teemoWhiffs === 0);
+check('Teemo mostly keeps his shrooms apart (' + teemoOverlaps + '/400 overlapped)',
+  teemoOverlaps < 120);
+
+/* With nothing at all on the board there is nothing to land on. */
+b = new E.Board();
+b.set(5, 5, { region: 'bandleCity', champ: 'teemo' });
+r = LOL.Abilities.trigger(b, 5, 5);
+check('Teemo on an empty board spends only himself', r.destroy.length === 1);
+
+/* Sejuani gets the same treatment: her 3x3 must hold blocks. */
+let sejWhiffs = 0;
+for (let n = 0; n < 300; n++) {
+  const bb = new E.Board();
+  for (let y = 0; y < bb.rows; y++) {
+    for (let x = 0; x < bb.cols; x++) {
+      if (Math.random() < 0.06) bb.set(x, y, cell('ionia'));
+    }
+  }
+  bb.set(0, 0, { region: 'freljord', champ: 'sejuani' });
+  const out = LOL.Abilities.trigger(bb, 0, 0);
+  if (out.destroy.filter(function (i) { return i !== bb.idx(0, 0); }).length === 0) sejWhiffs++;
+}
+check('Sejuani never lands on empty board across 300 casts (whiffs ' + sejWhiffs + ')',
+  sejWhiffs === 0);
 
 /* Sivir: her region only. */
 b = new E.Board(); fillArea(b, 'ionia');
@@ -482,6 +526,46 @@ C.LEVEL_TUNING = savedTuning;
 C.LEVEL_CHAMPION_WEIGHTS = savedWeights;
 T.setLevel(1);
 E.setActiveRegions(LOL.REGION_KEYS);
+
+/* ------------------------------------------------------------------ */
+section('ability footprints');
+
+/* The footprint is what the debug output checks against, so it has to hold
+   for every champion: every destroyed block must lie inside the shape, and on
+   a completely full board the two must agree exactly. */
+let footprintBroken = [];
+LOL.CHAMPION_KEYS.forEach(function (key) {
+  const champ = LOL.CHAMPIONS[key];
+  const board = new E.Board();
+  fillArea(board, 'ionia', 0);
+  board.set(6, 10, { region: champ.region, champ: key });
+
+  const out = LOL.Abilities.trigger(board, 6, 10);
+  const shape = new Set(out.footprint);
+
+  out.destroy.forEach(function (i) {
+    if (!shape.has(i)) footprintBroken.push(champ.name + ' destroyed outside its shape');
+  });
+  /* Board is full, so everything covered should also have been destroyed. */
+  if (out.footprint.length !== out.destroy.length) {
+    footprintBroken.push(champ.name + ' covered ' + out.footprint.length +
+                         ' but destroyed ' + out.destroy.length + ' on a full board');
+  }
+  if (out.footprint.indexOf(board.idx(6, 10)) === -1) {
+    footprintBroken.push(champ.name + ' left itself out of its own footprint');
+  }
+});
+check('every champion reports a consistent footprint: ' +
+  (footprintBroken.join('; ') || 'clean'), footprintBroken.length === 0);
+
+/* On a mostly empty board the shape must still be reported, so "hit nothing"
+   is distinguishable from "wrong shape". */
+b = new E.Board();
+b.set(6, 19, cell('ionia'));
+b.set(6, 10, { region: 'noxus', champ: 'darius' });
+r = LOL.Abilities.trigger(b, 6, 10);
+check('a shape over empty board is still reported in full',
+  r.footprint.length === (C.ROWS - 10) && r.destroy.length === 2);
 
 /* ------------------------------------------------------------------ */
 section('gold');

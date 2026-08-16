@@ -711,3 +711,39 @@ button:disabled { opacity: 0.5; cursor: default; }
 }
 
 #btn-diagnose { margin-top: 10px; width: 100%; }
+
+/* ---------- champion panel: tally badge + scroll past three ---------- */
+
+.champ-art { position: relative; width: 34px; height: 34px; }
+
+.champ-list .tally {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  min-width: 18px;
+  padding: 0 3px;
+  border-radius: 9px;
+  background: linear-gradient(180deg, var(--gold-1), var(--gold-2));
+  border: 1px solid #6f5526;
+  color: #221a08;
+  font: 700 10px/16px var(--sans);
+  text-align: center;
+  box-shadow: 0 2px 5px rgba(0,0,0,0.55);
+}
+
+/* One row is about 78px tall; three plus a sliver signals there is more. */
+.champ-list.scrolls {
+  max-height: 250px;
+  overflow-y: auto;
+  padding-right: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--gold-3) transparent;
+  -webkit-mask-image: linear-gradient(180deg, #000 0, #000 92%, transparent 100%);
+          mask-image: linear-gradient(180deg, #000 0, #000 92%, transparent 100%);
+}
+.champ-list.scrolls::-webkit-scrollbar { width: 6px; }
+.champ-list.scrolls::-webkit-scrollbar-track { background: transparent; }
+.champ-list.scrolls::-webkit-scrollbar-thumb {
+  background: var(--gold-3);
+  border-radius: 3px;
+}

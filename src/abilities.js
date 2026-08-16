@@ -5,9 +5,19 @@
  * region (see Board.championHasContact). There is no clicking. A champion
  * that never meets its region simply settles and stays there.
  *
- * Each ability is a function (board, x, y) -> { destroy: [indices], bonus? }
- * where (x, y) is the champion's own cell. The champion always spends itself,
- * so the caller adds its own index to the destroy list.
+ * Each ability returns:
+ *   {
+ *     destroy:   [indices]  the occupied blocks it actually removes
+ *     footprint: [indices]  every in-bounds cell the effect covered, whether a
+ *                           block was standing there or not
+ *     bonus:     number     optional flat score bonus
+ *   }
+ *
+ * The footprint is what makes the effect checkable. "Darius destroyed 6
+ * blocks" tells you nothing on its own; "Darius covered 9 cells of which 6
+ * held blocks, and removed 6" tells you whether the shape is right. It is
+ * derived from the same pass that picks the blocks, so the two can never
+ * drift apart.
  *
  * Adding a champion = an entry in config.js + one function here.
  */
@@ -16,169 +26,220 @@
 
   const C = LOL.CONFIG;
 
-  /* Collect occupied cells matching a predicate over the whole board. */
-  function collect(board, fn) {
+  /*
+   * Walk a set of candidate cells once, splitting them into the shape and the
+   * blocks standing in it.
+   */
+  function sweep(board, cells) {
+    const footprint = [];
+    const destroy = [];
+    for (let i = 0; i < cells.length; i++) {
+      const x = cells[i][0], y = cells[i][1];
+      if (!board.inside(x, y)) continue;
+      const index = board.idx(x, y);
+      footprint.push(index);
+      if (board.get(x, y)) destroy.push(index);
+    }
+    return { footprint: footprint, destroy: destroy };
+  }
+
+  /* Every cell on the board, as [x, y] pairs, filtered by a predicate. */
+  function allCells(board, predicate) {
     const out = [];
     for (let y = 0; y < board.rows; y++) {
       for (let x = 0; x < board.cols; x++) {
-        if (board.get(x, y) && fn(x, y)) out.push(board.idx(x, y));
+        if (!predicate || predicate(x, y)) out.push([x, y]);
       }
     }
     return out;
+  }
+
+  /* The 2x2 / 3x3 patch anchored at a top-left corner. */
+  function patch(ox, oy, size) {
+    const cells = [];
+    for (let dy = 0; dy < size; dy++) {
+      for (let dx = 0; dx < size; dx++) cells.push([ox + dx, oy + dy]);
+    }
+    return cells;
+  }
+
+  /*
+   * Pick `want` patch anchors, preferring ones that do not overlap. Two
+   * shrooms landing on the same blocks would destroy fewer than two shrooms
+   * should, which reads as the champion misfiring.
+   */
+  function spreadAnchors(anchors, want, size) {
+    shuffle(anchors);
+    const chosen = [];
+    const taken = {};
+
+    for (let i = 0; i < anchors.length && chosen.length < want; i++) {
+      const a = anchors[i];
+      let clashes = false;
+      for (let dy = 0; dy < size && !clashes; dy++) {
+        for (let dx = 0; dx < size; dx++) {
+          if (taken[(a[0] + dx) + ',' + (a[1] + dy)]) { clashes = true; break; }
+        }
+      }
+      if (clashes) continue;
+      chosen.push(a);
+      for (let dy = 0; dy < size; dy++) {
+        for (let dx = 0; dx < size; dx++) taken[(a[0] + dx) + ',' + (a[1] + dy)] = true;
+      }
+    }
+
+    /* Not enough room to keep them apart — overlap rather than drop a shroom. */
+    for (let i = 0; i < anchors.length && chosen.length < want; i++) {
+      if (chosen.indexOf(anchors[i]) === -1) chosen.push(anchors[i]);
+    }
+    return chosen;
+  }
+
+  function shuffle(arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const t = arr[i]; arr[i] = arr[j]; arr[j] = t;
+    }
+    return arr;
   }
 
   const ABILITIES = {
 
     /* Darius — Noxian Guillotine: straight down. */
     column_below: function (board, x, y) {
-      const destroy = [];
-      for (let yy = y + 1; yy < board.rows; yy++) {
-        if (board.get(x, yy)) destroy.push(board.idx(x, yy));
-      }
-      return { destroy: destroy };
+      const cells = [];
+      for (let yy = y + 1; yy < board.rows; yy++) cells.push([x, yy]);
+      return sweep(board, cells);
     },
 
     /* Kayle — Divine Judgment: a filled circle centred on her. */
     circle: function (board, x, y) {
-      const r = C.KAYLE_RADIUS;
-      const r2 = r * r;
-      return {
-        destroy: collect(board, function (xx, yy) {
-          const dx = xx - x, dy = yy - y;
-          return dx * dx + dy * dy <= r2;
-        })
-      };
+      const r2 = C.KAYLE_RADIUS * C.KAYLE_RADIUS;
+      return sweep(board, allCells(board, function (xx, yy) {
+        const dx = xx - x, dy = yy - y;
+        return dx * dx + dy * dy <= r2;
+      }));
     },
 
     /* Gwen — Snip Snip!: a cone widening downward from her. */
     cone: function (board, x, y) {
-      const destroy = [];
+      const cells = [];
       for (let d = 1; d <= C.GWEN_CONE_DEPTH; d++) {
         const yy = y + d;
         if (yy >= board.rows) break;
-        for (let dx = -d; dx <= d; dx++) {
-          const xx = x + dx;
-          if (board.inside(xx, yy) && board.get(xx, yy)) destroy.push(board.idx(xx, yy));
-        }
+        for (let dx = -d; dx <= d; dx++) cells.push([x + dx, yy]);
       }
-      return { destroy: destroy };
+      return sweep(board, cells);
     },
 
     /* Ahri — Orb of Deception: her whole row. */
     full_row: function (board, x, y) {
-      const destroy = [];
-      for (let xx = 0; xx < board.cols; xx++) {
-        if (board.get(xx, y)) destroy.push(board.idx(xx, y));
-      }
-      return { destroy: destroy };
+      const cells = [];
+      for (let xx = 0; xx < board.cols; xx++) cells.push([xx, y]);
+      return sweep(board, cells);
     },
 
-    /* Sivir — Boomerang Blade: every block of her own region, board-wide. */
+    /* Sivir — Boomerang Blade: every block of her own region, board-wide.
+       Region is a property of a block, so the footprint here is only the
+       blocks themselves — there is no shape to miss. */
     region_nuke: function (board, x, y) {
       const self = board.get(x, y);
-      if (!self) return { destroy: [] };
-      return {
-        destroy: collect(board, function (xx, yy) {
-          return board.get(xx, yy).region === self.region;
-        })
-      };
+      if (!self) return { destroy: [], footprint: [] };
+      return sweep(board, allCells(board, function (xx, yy) {
+        const cell = board.get(xx, yy);
+        return !!cell && cell.region === self.region;
+      }));
     },
 
-    /* Twitch — Spray and Pray: a burst at random occupied blocks. */
+    /* Twitch — Spray and Pray: a burst at random occupied blocks. Shots are
+       aimed at blocks, so they never miss. */
     random_shots: function (board, x, y) {
       const own = board.idx(x, y);
-      const targets = collect(board, function (xx, yy) {
-        return board.idx(xx, yy) !== own;
+      const targets = allCells(board, function (xx, yy) {
+        return !!board.get(xx, yy) && board.idx(xx, yy) !== own;
       });
-      /* Partial Fisher-Yates: shuffle only as many as we need. */
-      const shots = Math.min(C.TWITCH_SHOTS, targets.length);
-      for (let i = 0; i < shots; i++) {
-        const j = i + Math.floor(Math.random() * (targets.length - i));
-        const t = targets[i]; targets[i] = targets[j]; targets[j] = t;
-      }
-      return { destroy: targets.slice(0, shots) };
+      shuffle(targets);
+      return sweep(board, targets.slice(0, C.TWITCH_SHOTS));
     },
 
     /* Kai'Sa — Icathian Rain: the 3x3 around her. */
     blast_3x3: function (board, x, y) {
-      const destroy = [];
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const xx = x + dx, yy = y + dy;
-          if (board.inside(xx, yy) && board.get(xx, yy)) destroy.push(board.idx(xx, yy));
-        }
-      }
-      return { destroy: destroy };
+      return sweep(board, patch(x - 1, y - 1, 3));
     },
 
-    /* Sejuani — Glacial Prison: a random 3x3 patch. The top-left is drawn so
-       the full 3x3 always fits on the board rather than being clipped at an
-       edge, which would quietly make edge hits weaker than centre hits. */
-    random_blast: function (board) {
-      const hits = {};
-      const count = C.SEJUANI_BLASTS;
-      for (let n = 0; n < count; n++) {
-        const ox = Math.floor(Math.random() * Math.max(1, board.cols - 2));
-        const oy = Math.floor(Math.random() * Math.max(1, board.rows - 2));
-        for (let dy = 0; dy < 3; dy++) {
-          for (let dx = 0; dx < 3; dx++) {
-            const xx = ox + dx, yy = oy + dy;
-            if (board.inside(xx, yy) && board.get(xx, yy)) hits[board.idx(xx, yy)] = true;
-          }
+    /*
+     * Sejuani — Glacial Prison: a random 3x3 patch that actually holds
+     * blocks. Anchored so the full 3x3 fits on the board rather than being
+     * clipped at an edge, which would make edge hits quietly weaker.
+     */
+    random_blast: function (board, x, y) {
+      const own = board.inside(x, y) ? board.idx(x, y) : undefined;
+      const anchors = [];
+      for (let oy = 0; oy <= board.rows - 3; oy++) {
+        for (let ox = 0; ox <= board.cols - 3; ox++) {
+          if (patchCount(board, ox, oy, 3, own) > 0) anchors.push([ox, oy]);
         }
       }
-      return { destroy: Object.keys(hits).map(Number) };
+      if (!anchors.length) return { destroy: [], footprint: [] };
+
+      let cells = [];
+      spreadAnchors(anchors, Math.max(1, C.SEJUANI_BLASTS), 3).forEach(function (a) {
+        cells = cells.concat(patch(a[0], a[1], 3));
+      });
+      return sweep(board, dedupe(cells));
     },
 
     /* Pyke — Death from Below: an X through both diagonals, full length. */
     cross_x: function (board, x, y) {
-      const destroy = [];
-      const dirs = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
-      dirs.forEach(function (d) {
+      const cells = [];
+      [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(function (d) {
         let xx = x + d[0], yy = y + d[1];
         while (board.inside(xx, yy)) {
-          if (board.get(xx, yy)) destroy.push(board.idx(xx, yy));
+          cells.push([xx, yy]);
           xx += d[0];
           yy += d[1];
         }
       });
-      return { destroy: destroy };
+      return sweep(board, cells);
     },
 
-    /* Teemo — Noxious Trap: shrooms landing on random 2x2 patches. */
+    /*
+     * Teemo — Noxious Trap: shrooms land on 2x2 patches that hold blocks.
+     * Picking anywhere at random meant most shrooms exploded over empty air
+     * and did nothing, which read as the champion being broken.
+     */
     shrooms: function (board, x, y) {
-      const hits = {};
-      for (let s = 0; s < C.TEEMO_SHROOMS; s++) {
-        const ox = Math.floor(Math.random() * (board.cols - 1));
-        const oy = Math.floor(Math.random() * (board.rows - 1));
-        for (let dy = 0; dy < 2; dy++) {
-          for (let dx = 0; dx < 2; dx++) {
-            const xx = ox + dx, yy = oy + dy;
-            if (board.inside(xx, yy) && board.get(xx, yy)) hits[board.idx(xx, yy)] = true;
-          }
+      const own = board.inside(x, y) ? board.idx(x, y) : undefined;
+      const anchors = [];
+      for (let oy = 0; oy <= board.rows - 2; oy++) {
+        for (let ox = 0; ox <= board.cols - 2; ox++) {
+          if (patchCount(board, ox, oy, 2, own) >= C.TEEMO_MIN_BLOCKS) anchors.push([ox, oy]);
         }
       }
-      return { destroy: Object.keys(hits).map(Number) };
+      if (!anchors.length) return { destroy: [], footprint: [] };
+
+      let cells = [];
+      spreadAnchors(anchors, C.TEEMO_SHROOMS, 2).forEach(function (a) {
+        cells = cells.concat(patch(a[0], a[1], 2));
+      });
+      return sweep(board, dedupe(cells));
     },
 
     /* Qiyana — Supreme Display of Talent: the whole border of the playfield.
        Not a ring around her: the outermost column on each side and the top and
        bottom row, wherever she happens to be standing. */
     board_edge: function (board) {
-      return {
-        destroy: collect(board, function (xx, yy) {
-          return xx === 0 || xx === board.cols - 1 ||
-                 yy === 0 || yy === board.rows - 1;
-        })
-      };
+      return sweep(board, allCells(board, function (xx, yy) {
+        return xx === 0 || xx === board.cols - 1 ||
+               yy === 0 || yy === board.rows - 1;
+      }));
     },
 
     /* Aurelion Sol — Falling Star: the board, plus a large flat bonus. */
     supernova: function (board) {
-      return {
-        destroy: collect(board, function () { return true; }),
-        bonus: C.AURELION_BONUS
-      };
+      const out = sweep(board, allCells(board));
+      out.bonus = C.AURELION_BONUS;
+      return out;
     },
 
     /*
@@ -193,12 +254,14 @@
     detonate_champions: function (board, x, y) {
       const own = board.idx(x, y);
       const hits = {};
+      const covered = {};
       const fired = [];
       let bonus = 0;
 
       board.champions().forEach(function (c) {
         const index = board.idx(c.x, c.y);
         hits[index] = true;               // the champion block itself goes
+        covered[index] = true;
         if (index === own) return;        // Caitlyn does not re-trigger herself
 
         const champ = LOL.CHAMPIONS[c.key];
@@ -207,12 +270,14 @@
 
         const result = fn(board, c.x, c.y) || {};
         (result.destroy || []).forEach(function (i) { hits[i] = true; });
+        (result.footprint || []).forEach(function (i) { covered[i] = true; });
         bonus += result.bonus || 0;
         fired.push(champ.name);
       });
 
       return {
         destroy: Object.keys(hits).map(Number),
+        footprint: Object.keys(covered).map(Number),
         bonus: bonus,
         chained: fired
       };
@@ -220,8 +285,41 @@
   };
 
   /*
+   * How many blocks stand in the square patch anchored at (ox, oy),
+   * NOT counting `exclude`.
+   *
+   * The champion's own cell has to be excluded when judging whether a patch is
+   * worth landing on. Counting it made a patch containing nothing but the
+   * champion look occupied, so the effect could pick it and then destroy
+   * nothing but itself — exactly the "destroys nothing" case this is meant to
+   * rule out.
+   */
+  function patchCount(board, ox, oy, size, exclude) {
+    let n = 0;
+    for (let dy = 0; dy < size; dy++) {
+      for (let dx = 0; dx < size; dx++) {
+        const x = ox + dx, y = oy + dy;
+        if (!board.inside(x, y)) continue;
+        if (exclude !== undefined && board.idx(x, y) === exclude) continue;
+        if (board.get(x, y)) n++;
+      }
+    }
+    return n;
+  }
+
+  function dedupe(cells) {
+    const seen = {};
+    const out = [];
+    cells.forEach(function (c) {
+      const key = c[0] + ',' + c[1];
+      if (!seen[key]) { seen[key] = true; out.push(c); }
+    });
+    return out;
+  }
+
+  /*
    * Fire the champion sitting at (x, y). Returns null if there isn't one, or
-   * { champ, destroy, bonus, chained } describing what happened.
+   * { champ, destroy, footprint, bonus, chained } describing what happened.
    */
   function trigger(board, x, y) {
     const cell = board.get(x, y);
@@ -233,12 +331,19 @@
 
     const result = fn(board, x, y) || {};
     const destroy = result.destroy || [];
+    const footprint = (result.footprint || []).slice();
     const own = board.idx(x, y);
-    if (destroy.indexOf(own) === -1) destroy.push(own); // the champion spends itself
+
+    /* The champion always spends itself, whichever shape it drew. */
+    if (destroy.indexOf(own) === -1) destroy.push(own);
+    if (footprint.indexOf(own) === -1) footprint.push(own);
 
     return {
       champ: champ,
+      key: cell.champ,
+      at: { x: x, y: y },
       destroy: destroy,
+      footprint: footprint,
       bonus: result.bonus || 0,
       chained: result.chained || []
     };

@@ -39,7 +39,8 @@ LOL.CONFIG = {
 
   /* ability tuning */
   TWITCH_SHOTS: 5,        // Twitch: random blocks hit
-  TEEMO_SHROOMS: 3,       // Teemo: 2x2 blasts
+  TEEMO_SHROOMS: 2,       // Teemo: how many 2x2 shrooms
+  TEEMO_MIN_BLOCKS: 1,    // a shroom only lands on a 2x2 holding at least this many
   KAYLE_RADIUS: 2.6,      // Kayle: circle radius in cells
   GWEN_CONE_DEPTH: 5,     // Gwen: how far the cone reaches
   SEJUANI_BLASTS: 1,      // Sejuani: how many random 3x3 areas
@@ -103,6 +104,9 @@ LOL.CONFIG = {
   GOLD_PER_ROW_BLOCK: 0,       // per block in an ordinary mixed row
   GOLD_CHAIN_BONUS: 0.25,      // extra fraction per chain step beyond the first
   GOLD_LEVEL_BONUS: 0.05,      // extra fraction per level above 1
+
+  /* Champions listed beside the board before the panel starts scrolling. */
+  CHAMP_PANEL_VISIBLE: 3,
 
   /* ---------- high scores ---------- */
   HIGHSCORE_LIMIT: 8,     // local list, kept in memory only

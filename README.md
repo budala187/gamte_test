@@ -109,9 +109,9 @@ On phones an on-screen button row appears automatically.
 | Sivir | Shurima | Boomerang Blade | Every Shurima block on the board |
 | Twitch | Zaun | Spray and Pray | 5 random blocks, any region |
 | Kai'Sa | Void | Icathian Rain | The 3×3 around her |
-| Sejuani | Freljord | Glacial Prison | A random 3×3 area of the board |
+| Sejuani | Freljord | Glacial Prison | A random 3×3 area that holds blocks |
 | Pyke | Bilgewater | Death from Below | An X through both diagonals |
-| Teemo | Bandle City | Noxious Trap | 3 shrooms, each a 2×2 blast |
+| Teemo | Bandle City | Noxious Trap | 2 shrooms, each a 2×2 blast, aimed only at patches holding blocks |
 | Qiyana | Ixtal | Supreme Display of Talent | Every block along the **edge of the field** |
 | Aurelion Sol | Targon | Falling Star | The whole board, plus a big bonus |
 | Caitlyn | Piltover | Ace in the Hole | Destroys every champion block **and sets off their abilities** |
@@ -276,6 +276,45 @@ for variety both make "entirely one region" harder. Those two requests pull
 against the 5× bonus. If pure rows feel too rare when you play it, raise
 `FEATURED_SHARE` toward 0.85 (more of one region at a time) or drop `COLS`
 back to 10 — both are one-line changes in `src/config.js`.
+
+---
+
+## Debug mode
+
+For checking that a champion does what it claims. Off by default; switch it on
+with `?debug` on the url, or `LOL.Debug.enable()` in the console (which sticks
+across reloads). `LOL.Debug.disable()` stops it.
+
+Every ability then logs one collapsed line carrying the verdict:
+
+```
+ABILITY Darius (4,11) Noxian Guillotine — shape 9, occupied 8, destroyed 9  ok
+```
+
+- **shape** — every cell the effect covered, whether a block stood there or not
+- **occupied** — how many of those actually held a block
+- **destroyed** — what was removed, including the champion spending itself
+
+That separation is the point. "Destroyed 3" alone cannot tell you whether the
+shape is wrong or whether it simply landed on empty board, so the line says
+which: **ok**, **hit nothing**, or **MISMATCH** when blocks stood inside the
+shape and survived. Expanding the line lists every cell of both sets as
+coordinates.
+
+The footprint is produced by the same pass that picks the blocks, so it cannot
+drift away from what the ability really did.
+
+Also logged: `LOCK` when a piece settles, `ROWS` with score, gold and chain,
+`WAITING` naming champions sitting idle and which region they need, `LEVEL` on
+promotion, and `GAME OVER`.
+
+To test one champion without waiting for it to spawn:
+
+```js
+LOL.Debug.cast('teemo')          // drops it mid-board and fires it
+LOL.Debug.cast('qiyana', 3, 8)   // at a chosen cell
+LOL.game.syncUI()                // redraw the panels after poking the board
+```
 
 ---
 

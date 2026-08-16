@@ -8,6 +8,7 @@
   const E = LOL.Engine;
   const T = LOL.Tuning;
   const G = LOL.Gold;
+  const D = LOL.Debug;
 
   const el = {};
   ['board', 'next', 'ui-score', 'ui-level', 'ui-rows', 'ui-pure', 'ui-progress',
@@ -59,6 +60,7 @@
   }
 
   function checkLevelUp() {
+    const wasLevel = state.level;
     let promoted = false;
     while (state.score >= targetFor(state.level)) {
       state.level++;
@@ -72,6 +74,7 @@
     const before = state.regions.length;
     expandRegions();
     const added = state.regions.slice(before);
+    D.level(wasLevel, state.level, state.regions);
 
     banner('Level ' + state.level,
       added.length ? added.map(function (k) { return LOL.REGIONS[k].name; }).join(' · ') + ' joins the fight'
@@ -156,6 +159,8 @@
            where the chain counter has already moved on. */
         state.pendingGold = G.forAbility(result.destroy.length,
                                          state.chain + 1, state.level);
+        /* Logged before the board changes — the counts are meaningless after. */
+        D.ability(result, state.board, { gold: state.pendingGold });
         state.score += C.SCORE_ABILITY + (result.bonus || 0);
         toast(result.champ.name + ' — ' + result.champ.abilityName +
               (result.chained && result.chained.length
@@ -226,6 +231,11 @@
         toast('Chain ×' + state.chain);
       }
 
+      D.rows(rows, {
+        score: Math.round(value * multi * state.level * state.chain),
+        gold: goldEarned,
+        chain: state.chain
+      });
       state.board.removeRows(rows);
       state.pendingRows = null;
 
@@ -259,6 +269,7 @@
     state.lockTimer = 0;
     state.grounded = false;
     state.phase = 'playing';
+    D.champIdle(state.board);
     syncUI();
   }
 
@@ -311,6 +322,7 @@
 
   function lockPiece() {
     state.board.lock(state.piece);
+    D.lock(state.piece, state.board);
     state.pieceVisible = false;
     beginResolve(true);
   }
@@ -318,6 +330,7 @@
   function gameOver() {
     state.phase = 'gameover';
     state.pieceVisible = false;
+    D.gameOver(state);
     recordScore();
 
     const summary = state.score.toLocaleString() + ' points · level ' + state.level +
@@ -464,26 +477,40 @@
     el.uiTarget.textContent = state.score.toLocaleString() + ' / ' + target.toLocaleString();
     el.uiNextlevel.textContent = state.level + 1;
 
+    /* Group by champion: three Dariuses on the board is one row saying x3,
+       not three identical rows pushing everything else out of view. */
     const champs = state.board.champions();
     if (!champs.length) {
       el.uiChamps.innerHTML = '<li class="empty">none on the board</li>';
+      el.uiChamps.classList.remove('scrolls');
     } else {
-      const seen = {};
-      el.uiChamps.innerHTML = champs.map(function (c) {
-        if (seen[c.key]) return '';
-        seen[c.key] = true;
-        const champ = LOL.CHAMPIONS[c.key];
+      const counts = {};
+      const order = [];
+      champs.forEach(function (c) {
+        if (counts[c.key] === undefined) { counts[c.key] = 0; order.push(c.key); }
+        counts[c.key]++;
+      });
+
+      el.uiChamps.innerHTML = order.map(function (key) {
+        const champ = LOL.CHAMPIONS[key];
         const region = LOL.REGIONS[champ.region];
         const art = LOL.Assets.get(champ.art);
+        const many = counts[key] > 1;
         return '<li>' +
+          '<div class="champ-art">' +
           (art ? '<img src="' + champ.art + '" alt="">' :
                  '<span class="swatch" style="background:' + region.color + '"></span>') +
+          (many ? '<b class="tally">×' + counts[key] + '</b>' : '') +
+          '</div>' +
           '<div><b>' + champ.name + '</b>' +
           '<span>' + champ.abilityName + '</span>' +
           '<em>' + champ.desc + '</em>' +
           '<i class="trigger"><span class="swatch" style="background:' + region.color +
           '"></span>needs ' + region.name + '</i></div></li>';
       }).join('');
+
+      /* Only clamp the height once there is more than a panel's worth. */
+      el.uiChamps.classList.toggle('scrolls', order.length > C.CHAMP_PANEL_VISIBLE);
     }
   }
 
@@ -611,7 +638,10 @@
     hardDrop: hardDrop,
     targetFor: targetFor,
     regionsForLevel: regionsForLevel,
-    tuning: T
+    tuning: T,
+    /* Exposed so the panels can be redrawn after poking the board from the
+       console, which is exactly what debugging a champion involves. */
+    syncUI: function () { syncUI(); syncRegions(); }
   };
 
   /* Art is optional, so boot regardless of whether it loads. */
